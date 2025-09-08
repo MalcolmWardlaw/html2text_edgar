@@ -1,4 +1,4 @@
-"""html2text: Turn HTML into equivalent Markdown-structured text."""
+"""html2text_edgar: Turn HTML into equivalent Markdown-structured text (modified)."""
 
 import html.entities
 import html.parser
@@ -10,7 +10,6 @@ from typing import Dict, List, Optional, Tuple, Union
 
 from . import config
 from ._typing import OutCallback
-from ._version import __version_tuple__
 from .elements import AnchorElement, ListElement
 from .utils import (
     control_character_replacements,
@@ -29,7 +28,6 @@ from .utils import (
     unifiable_n,
 )
 
-__version__ = __version_tuple__
 
 # TODO:
 # Support decoded entities with UNIFIABLE.
@@ -56,6 +54,7 @@ class HTML2Text(html.parser.HTMLParser):
         self.table_start = False
         self.unicode_snob = config.UNICODE_SNOB  # covered in cli
         self.escape_snob = config.ESCAPE_SNOB  # covered in cli
+        self.escape_none = config.ESCAPE_NONE # NEW: Remove any escaping of characters for markdown
         self.links_each_paragraph = config.LINKS_EACH_PARAGRAPH
         self.body_width = bodywidth  # covered in cli
         self.skip_internal_links = config.SKIP_INTERNAL_LINKS  # covered in cli
@@ -137,6 +136,11 @@ class HTML2Text(html.parser.HTMLParser):
         self.preceding_stressed = False
         self.preceding_data = ""
         self.current_tag = ""
+        # Ordered list sigil dictionary
+        self.sigil_dict = config.SIGIL_DICT
+        # Windows-1252 character map
+        self.CP1252_MAP = config.CP1252_MAP
+        self.ix_depth = 0
 
         config.UNIFIABLE["nbsp"] = "&nbsp_place_holder;"
 
@@ -403,14 +407,11 @@ class HTML2Text(html.parser.HTMLParser):
         if tag in ["body"]:
             self.quiet = 0  # sites like 9rules.com never close <head>
 
+        # Original blockquote handling is simplified here.
         if tag == "blockquote":
             if start:
                 self.p()
-                self.o("> ", force=True)
-                self.start = True
-                self.blockquote += 1
             else:
-                self.blockquote -= 1
                 self.p()
 
         if tag in ["em", "i", "u"] and not self.ignore_emphasis:
@@ -622,7 +623,18 @@ class HTML2Text(html.parser.HTMLParser):
                 else:
                     list_style = tag
                 numbering_start = list_numbering_start(attrs)
-                self.list.append(ListElement(list_style, numbering_start))
+
+                # NEW: capture <ol type="...">; default to '1'
+                numbering_sigil = attrs.get("type", "1")
+                if numbering_sigil not in self.sigil_dict:
+                    numbering_sigil = "1"
+
+                li_obj = ListElement(list_style, numbering_start)
+                # attach the sigil to the list element
+                setattr(li_obj, "sigil", numbering_sigil)
+
+                self.list.append(li_obj)
+
             else:
                 if self.list:
                     self.list.pop()
@@ -658,8 +670,19 @@ class HTML2Text(html.parser.HTMLParser):
                     self.o(self.ul_item_mark + " ")
                 elif li.name == "ol":
                     li.num += 1
+                    # Change: convert number -> sigil
+                    sig_key = getattr(li, "sigil", "1")
+                    options = self.sigil_dict.get(sig_key, self.sigil_dict["1"])
+
+                    idx = max(li.num - 1, 0)  # list_numbering_start usually returns start-1
+                    if idx < len(options):
+                        sigil = options[idx]
+                    else:
+                        # graceful fallback when beyond precomputed range
+                        sigil = str(li.num)
+
                     self.list_code_indent += "   "
-                    self.o(str(li.num) + ". ")
+                    self.o(sigil + ". ")
                 self.start = True
 
         if tag in ["table", "tr", "td", "th"]:
@@ -874,6 +897,7 @@ class HTML2Text(html.parser.HTMLParser):
             # Data may be empty for some HTML entities. For example,
             # LEFT-TO-RIGHT MARK.
             return
+        data = self._sanitize_visible_text(data)
 
         if self.stressed:
             data = data.strip()
@@ -908,7 +932,7 @@ class HTML2Text(html.parser.HTMLParser):
                 self.empty_link = False
 
         if not self.code and not self.pre and not entity_char:
-            data = escape_md_section(data, snob=self.escape_snob)
+            data = escape_md_section(data, snob=self.escape_snob, escape_none=self.escape_none)
         self.preceding_data = data
         self.o(data, puredata=True)
 
@@ -917,6 +941,13 @@ class HTML2Text(html.parser.HTMLParser):
             c = int(name[1:], 16)
         else:
             c = int(name)
+
+        # Map Windows-1252 C1 range to proper Unicode
+        if 0x80 <= c <= 0x9F:
+            mapped = self.CP1252_MAP.get(c)
+            if mapped:
+                return mapped
+            # else: fall through to replacement below
 
         if not 0 < c < 0x110000 or 0xD800 <= c < 0xE000:  # invalid or surrogate
             c = 0xFFFD  # REPLACEMENT CHARACTER
@@ -1018,6 +1049,33 @@ class HTML2Text(html.parser.HTMLParser):
                     result += "\n"
                     newlines += 1
         return result
+
+    def _sanitize_visible_text(self, s: str) -> str:
+        """
+        - Drop non-printing ASCII control chars (except \t, \n, \r).
+        - Map bytes 0x80–0x9F to their Windows-1252 Unicode equivalents.
+        - Leave 0xA0–0xFF as-is (they already match Windows-1252 in Unicode).
+        """
+        out = []
+        for ch in s:
+            o = ord(ch)
+            # keep standard whitespace control chars
+            if o in (9, 10, 13):  # \t, \n, \r
+                out.append(ch)
+                continue
+            # drop other ASCII control chars and DEL
+            if o < 32 or o == 127:
+                continue
+            # Windows-1252 remap for C1 range
+            if 0x80 <= o <= 0x9F:
+                mapped = self.CP1252_MAP.get(o)
+                if mapped:
+                    out.append(mapped)
+                # else: drop unmapped C1 controls
+                continue
+            # everything else as-is (includes 0xA0–0xFF)
+            out.append(ch)
+        return "".join(out)
 
 
 def html2text(html: str, baseurl: str = "", bodywidth: Optional[int] = None) -> str:

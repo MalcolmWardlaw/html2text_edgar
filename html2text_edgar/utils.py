@@ -235,10 +235,15 @@ def escape_md(text: str) -> str:
     return config.RE_MD_CHARS_MATCHER.sub(r"\\\1", text)
 
 
-def escape_md_section(text: str, snob: bool = False) -> str:
+def escape_md_section(text: str, snob: bool = False, escape_none: bool = False) -> str:
     """
     Escapes markdown-sensitive characters across whole document sections.
+
+    If `escape_none` is True, return `text` unchanged (skip all escaping).
     """
+    if escape_none:
+        return text
+
     text = config.RE_MD_BACKSLASH_MATCHER.sub(r"\\\1", text)
 
     if snob:

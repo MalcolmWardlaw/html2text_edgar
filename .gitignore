@@ -15,3 +15,4 @@ env/
 .tox/
 htmlcov/
 .mypy_cache/
+working/
