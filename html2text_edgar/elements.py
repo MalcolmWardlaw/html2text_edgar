@@ -11,8 +11,9 @@ class AnchorElement:
 
 
 class ListElement:
-    __slots__ = ["name", "num"]
+    __slots__ = ["name", "num", "sigil"]
 
-    def __init__(self, name: str, num: int):
+    def __init__(self, name: str, num: int, sigil: str = "1"):
         self.name = name
         self.num = num
+        self.sigil = sigil

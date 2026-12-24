@@ -629,11 +629,9 @@ class HTML2Text(html.parser.HTMLParser):
                 if numbering_sigil not in self.sigil_dict:
                     numbering_sigil = "1"
 
-                li_obj = ListElement(list_style, numbering_start)
-                # attach the sigil to the list element
-                setattr(li_obj, "sigil", numbering_sigil)
-
-                self.list.append(li_obj)
+                self.list.append(
+                    ListElement(list_style, numbering_start, numbering_sigil)
+                )
 
             else:
                 if self.list:
@@ -671,11 +669,11 @@ class HTML2Text(html.parser.HTMLParser):
                 elif li.name == "ol":
                     li.num += 1
                     # Change: convert number -> sigil
-                    sig_key = getattr(li, "sigil", "1")
+                    sig_key = li.sigil
                     options = self.sigil_dict.get(sig_key, self.sigil_dict["1"])
 
-                    idx = max(li.num - 1, 0)  # list_numbering_start usually returns start-1
-                    if idx < len(options):
+                    idx = li.num - 1  # list_numbering_start usually returns start-1
+                    if 0 <= idx < len(options):
                         sigil = options[idx]
                     else:
                         # graceful fallback when beyond precomputed range
